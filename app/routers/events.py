@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.auth import require_admin
 from app.config import settings
 from app.database import get_db
 from app.mocks.events import MOCK_EVENTS
@@ -16,20 +17,6 @@ def get_event_or_404(db: Session, event_id: int) -> Event:
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found")
     return event
-
-
-def get_default_creator(db: Session) -> User:
-    user = db.scalars(select(User).order_by(User.id).limit(1)).first()
-    if user is None:
-        user = User(
-            name="TiketiHub Admin",
-            email="admin@example.com",
-            auth_provider="email",
-            role="admin",
-        )
-        db.add(user)
-        db.flush()
-    return user
 
 
 def filter_mock_events(category: str | None, search: str | None) -> list[dict]:
@@ -100,18 +87,20 @@ def get_event(event_id: int, db: Session = Depends(get_db)):
     status_code=status.HTTP_201_CREATED,
     summary="Create an event",
     description=(
-        "Creates an event. `tickets_left` starts equal to `total_tickets`. "
-        "The creator is currently the first user, or a placeholder admin "
-        "if no users exist."
+        "Admin only. Creates an event with the logged-in admin as its creator. "
+        "`tickets_left` starts equal to `total_tickets`. Returns 401 without a "
+        "token and 403 for non-admin users."
     ),
 )
-def create_event(payload: EventCreate, db: Session = Depends(get_db)):
-    # TODO: require an admin user here once auth is added
-    creator = get_default_creator(db)
+def create_event(
+    payload: EventCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
     event = Event(
         **payload.model_dump(),
         tickets_left=payload.total_tickets,
-        created_by=creator.id,
+        created_by=current_user.id,
     )
     db.add(event)
     db.commit()
@@ -124,16 +113,18 @@ def create_event(payload: EventCreate, db: Session = Depends(get_db)):
     response_model=EventRead,
     summary="Update an event",
     description=(
-        "Updates only the fields sent. Changing `total_tickets` keeps the "
-        "number of tickets already sold, and adjusts `tickets_left` to match. "
-        "Returns 400 if `total_tickets` would drop below tickets sold, "
-        "or 404 if the event does not exist."
+        "Admin only. Updates only the fields sent. Changing `total_tickets` "
+        "keeps the number of tickets already sold, and adjusts `tickets_left` "
+        "to match. Returns 400 if `total_tickets` would drop below tickets "
+        "sold, or 404 if the event does not exist."
     ),
 )
 def update_event(
-    event_id: int, payload: EventUpdate, db: Session = Depends(get_db)
+    event_id: int,
+    payload: EventUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
 ):
-    # TODO: require an admin user here once auth is added
     event = get_event_or_404(db, event_id)
     data = payload.model_dump(exclude_unset=True)
 
@@ -159,12 +150,15 @@ def update_event(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete an event",
     description=(
-        "Deletes an event. Returns 404 if it does not exist, or 409 if it "
-        "already has bookings."
+        "Admin only. Deletes an event. Returns 404 if it does not exist, "
+        "or 409 if it already has bookings."
     ),
 )
-def delete_event(event_id: int, db: Session = Depends(get_db)):
-    # TODO: require an admin user here once auth is added
+def delete_event(
+    event_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
     event = get_event_or_404(db, event_id)
     if event.bookings:
         raise HTTPException(

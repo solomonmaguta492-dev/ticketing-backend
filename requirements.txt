@@ -6,3 +6,6 @@ python-dotenv
 email-validator
 pytest
 httpx
+bcrypt
+pyjwt
+python-multipart
