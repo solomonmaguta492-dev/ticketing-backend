@@ -1,11 +1,13 @@
 from decimal import Decimal
 
 import pytest
+from fastapi import Depends
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth import require_admin
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
@@ -19,6 +21,24 @@ engine = create_engine(
     poolclass=StaticPool,
 )
 TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+ADMIN_EMAIL = "admin@test.com"
+
+
+def fake_admin(db: Session = Depends(get_db)) -> User:
+    # A real admin row in the test database stands in for a logged-in admin
+    admin = db.query(User).filter(User.email == ADMIN_EMAIL).first()
+    if admin is None:
+        admin = User(
+            name="Test Admin",
+            email=ADMIN_EMAIL,
+            auth_provider="email",
+            role="admin",
+        )
+        db.add(admin)
+        db.commit()
+        db.refresh(admin)
+    return admin
 
 
 @pytest.fixture
@@ -40,6 +60,7 @@ def client(db_session, monkeypatch):
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[require_admin] = fake_admin
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -72,7 +93,7 @@ def test_list_events_empty(client):
     assert response.json() == []
 
 
-def test_create_event_sets_tickets_left_and_placeholder_admin(client, db_session):
+def test_create_event_sets_tickets_left_and_admin_creator(client, db_session):
     data = create_event(client)
 
     assert data["title"] == "Jazz Night"
@@ -85,15 +106,16 @@ def test_create_event_sets_tickets_left_and_placeholder_admin(client, db_session
     assert admin.role == "admin"
 
 
-def test_create_event_uses_first_existing_user(client, db_session):
+def test_create_event_creator_is_logged_in_admin(client, db_session):
     user = User(name="Jane", email="jane@example.com", auth_provider="email")
     db_session.add(user)
     db_session.commit()
 
     data = create_event(client)
 
-    assert data["created_by"] == user.id
-    assert db_session.query(User).count() == 1
+    admin = db_session.query(User).filter(User.email == ADMIN_EMAIL).first()
+    assert data["created_by"] == admin.id
+    assert data["created_by"] != user.id
 
 
 def test_create_event_invalid_payload(client):
