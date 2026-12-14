@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class EventCreate(BaseModel):
@@ -13,6 +13,33 @@ class EventCreate(BaseModel):
     price: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
     total_tickets: int = Field(gt=0)
     image_url: str | None = None
+
+
+class EventUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    venue: str | None = Field(default=None, min_length=1, max_length=200)
+    category: str | None = Field(default=None, min_length=1, max_length=50)
+    date: datetime | None = None
+    price: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    total_tickets: int | None = Field(default=None, gt=0)
+    image_url: str | None = None
+
+    # Fields may be omitted, but only image_url may be set to null
+    @field_validator(
+        "title",
+        "description",
+        "venue",
+        "category",
+        "date",
+        "price",
+        "total_tickets",
+    )
+    @classmethod
+    def reject_null(cls, value):
+        if value is None:
+            raise ValueError("may be omitted but not set to null")
+        return value
 
 
 class EventRead(BaseModel):

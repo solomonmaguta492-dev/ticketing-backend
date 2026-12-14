@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.database import Base, engine
 # Registers all models on Base.metadata before create_all
 from app.models import Booking, Event, User
+from app.routers import events
 
 __all__ = ["app", "Booking", "Event", "User"]
 
@@ -25,6 +26,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(events.router, prefix="/events", tags=["Events"])
 
 
 @app.get("/health")
