@@ -1,22 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
 
 from app.auth import require_admin
 from app.config import settings
-from app.database import get_db
+from app.firebase_config import db
 from app.mocks.events import MOCK_EVENTS
-from app.models import Event, User
 from app.schemas import EventCreate, EventRead, EventUpdate
 
 router = APIRouter()
 
-
-def get_event_or_404(db: Session, event_id: int) -> Event:
-    event = db.get(Event, event_id)
-    if event is None:
+def get_event_or_404(event_id: str):
+    doc_ref = db.collection("events").document(str(event_id))
+    doc = doc_ref.get()
+    if not doc.exists:
         raise HTTPException(status_code=404, detail="Event not found")
-    return event
+    return doc_ref, {"id": doc.id, **doc.to_dict()}
 
 
 def filter_mock_events(category: str | None, search: str | None) -> list[dict]:
@@ -46,20 +43,20 @@ def filter_mock_events(category: str | None, search: str | None) -> list[dict]:
 def list_events(
     category: str | None = None,
     search: str | None = None,
-    db: Session = Depends(get_db),
 ):
     if settings.MOCK_MODE:
         return filter_mock_events(category, search)
 
-    query = select(Event)
+    events = [{"id": doc.id, **doc.to_dict()} for doc in db.collection("events").stream()]
     if category:
-        query = query.where(func.lower(Event.category) == category.lower())
+        events = [e for e in events if e.get("category", "").lower() == category.lower()]
     if search:
-        pattern = f"%{search}%"
-        query = query.where(
-            or_(Event.title.ilike(pattern), Event.venue.ilike(pattern))
-        )
-    return db.scalars(query.order_by(Event.date)).all()
+        term = search.lower()
+        events = [
+            e for e in events
+            if term in e.get("title", "").lower() or term in e.get("venue", "").lower()
+        ]
+    return sorted(events, key=lambda e: e.get("date", ""))
 
 
 @router.get(
@@ -71,15 +68,15 @@ def list_events(
         "In mock mode, looks up the sample events."
     ),
 )
-def get_event(event_id: int, db: Session = Depends(get_db)):
+def get_event(event_id: str):
     if settings.MOCK_MODE:
         for event in MOCK_EVENTS:
-            if event["id"] == event_id:
+            if str(event["id"]) == str(event_id):
                 return event
         raise HTTPException(status_code=404, detail="Event not found")
 
-    return get_event_or_404(db, event_id)
-
+    _, event = get_event_or_404(event_id)
+    return event
 
 @router.post(
     "",
@@ -94,19 +91,16 @@ def get_event(event_id: int, db: Session = Depends(get_db)):
 )
 def create_event(
     payload: EventCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user=Depends(require_admin),
 ):
-    event = Event(
-        **payload.model_dump(),
-        tickets_left=payload.total_tickets,
-        created_by=current_user.id,
-    )
-    db.add(event)
-    db.commit()
-    db.refresh(event)
-    return event
-
+    creator_id = current_user["id"] if isinstance(current_user, dict) else current_user.id
+    event_data = {
+        **payload.model_dump(mode="json"),
+        "tickets_left": payload.total_tickets,
+        "created_by": creator_id,
+    }
+    _, doc_ref = db.collection("events").add(event_data)
+    return {"id": doc_ref.id, **event_data}
 
 @router.put(
     "/{event_id}",
@@ -120,29 +114,24 @@ def create_event(
     ),
 )
 def update_event(
-    event_id: int,
+    event_id: str,
     payload: EventUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user=Depends(require_admin),
 ):
-    event = get_event_or_404(db, event_id)
-    data = payload.model_dump(exclude_unset=True)
+    doc_ref, event = get_event_or_404(event_id)
+    data = payload.model_dump(exclude_unset=True, mode="json")
 
     if "total_tickets" in data:
-        sold = event.total_tickets - event.tickets_left
+        sold = event["total_tickets"] - event["tickets_left"]
         if data["total_tickets"] < sold:
             raise HTTPException(
                 status_code=400,
                 detail=f"total_tickets cannot be less than tickets already sold ({sold})",
             )
-        event.tickets_left = data["total_tickets"] - sold
+        data["tickets_left"] = data["total_tickets"] - sold
 
-    for field, value in data.items():
-        setattr(event, field, value)
-
-    db.commit()
-    db.refresh(event)
-    return event
+    doc_ref.update(data)
+    return {**event, **data}
 
 
 @router.delete(
@@ -155,15 +144,16 @@ def update_event(
     ),
 )
 def delete_event(
-    event_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    event_id: str,
+    current_user=Depends(require_admin),
 ):
-    event = get_event_or_404(db, event_id)
-    if event.bookings:
+    doc_ref, _ = get_event_or_404(event_id)
+    has_bookings = list(
+        db.collection("bookings").where("event_id", "==", str(event_id)).limit(1).stream()
+    )
+    if has_bookings:
         raise HTTPException(
             status_code=409, detail="Cannot delete an event that has bookings"
         )
-    db.delete(event)
-    db.commit()
+    doc_ref.delete()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
