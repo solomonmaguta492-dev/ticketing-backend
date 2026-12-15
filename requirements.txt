@@ -1,6 +1,5 @@
 fastapi
 uvicorn[standard]
-sqlalchemy>=2.0
 pydantic-settings
 python-dotenv
 email-validator
@@ -9,3 +8,5 @@ httpx
 bcrypt
 pyjwt
 python-multipart
+firebase-admin
+

@@ -3,19 +3,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.database import Base, engine
-# Registers all models on Base.metadata before create_all
-from app.models import Booking, Event, User
+from app.firebase_config import init_firebase
 from app.routers import events
 from app.routers import auth
 from app.routers import bookings
 
-__all__ = ["app", "Booking", "Event", "User"]
+__all__ = ["app"]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    init_firebase()
     yield
 
 

@@ -226,3 +226,5 @@ __marimo__/
 # TiketiHub
 tiketihub.db
 .env
+serviceAccount.json
+serviceAccountKey.json
