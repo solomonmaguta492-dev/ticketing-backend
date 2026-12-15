@@ -1,33 +1,102 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session, selectinload
+from firebase_admin import firestore
 
 from app.auth import get_current_user, require_admin
 from app.config import settings
-from app.database import get_db
+from app.firebase_config import db
 from app.mocks.bookings import MOCK_BOOKINGS
-from app.models import Booking, Event, User
 from app.schemas import BookingCreate, BookingRead
 
 router = APIRouter()
 
-NEWEST_FIRST = (Booking.created_at.desc(), Booking.id.desc())
+
+def run_in_transaction(func, *args):
+    # Firestore retries func if another write touches the same documents
+    transaction = db.transaction()
+    return firestore.transactional(func)(transaction, *args)
 
 
-def has_started(when: datetime) -> bool:
-    # SQLite returns naive datetimes, so treat those as UTC
+def has_started(when) -> bool:
+    if isinstance(when, str):
+        when = datetime.fromisoformat(when)
+    # Dates saved without a time zone are treated as UTC
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     return when <= datetime.now(timezone.utc)
 
 
-def get_booking_or_404(db: Session, booking_id: int) -> Booking:
-    booking = db.get(Booking, booking_id)
-    if booking is None:
+def event_summary(event_id: str, event: dict) -> dict:
+    return {
+        "id": event_id,
+        "title": event.get("title", ""),
+        "venue": event.get("venue", ""),
+        "date": event.get("date"),
+    }
+
+
+def with_events(bookings: list[dict]) -> list[dict]:
+    summaries: dict[str, dict | None] = {}
+    for booking in bookings:
+        event_id = booking["event_id"]
+        if event_id not in summaries:
+            doc = db.collection("events").document(event_id).get()
+            summaries[event_id] = event_summary(event_id, doc.to_dict()) if doc.exists else None
+        booking["event"] = summaries[event_id]
+    return bookings
+
+
+def newest_first(bookings: list[dict]) -> list[dict]:
+    return sorted(bookings, key=lambda b: b.get("created_at", ""), reverse=True)
+
+
+def stream_bookings(query) -> list[dict]:
+    return [{"id": doc.id, **doc.to_dict()} for doc in query.stream()]
+
+
+def book_tickets(transaction, event_ref, booking_ref, user_id: str, quantity: int):
+    snapshot = event_ref.get(transaction=transaction)
+    if not snapshot.exists:
+        raise HTTPException(status_code=404, detail="Event not found")
+    event = snapshot.to_dict()
+    if has_started(event["date"]):
+        raise HTTPException(status_code=400, detail="This event has already taken place")
+    if event.get("tickets_left", 0) < quantity:
+        raise HTTPException(status_code=400, detail="Not enough tickets left")
+
+    booking = {
+        "user_id": user_id,
+        "event_id": event_ref.id,
+        "quantity": quantity,
+        "total_price": str(Decimal(str(event["price"])) * quantity),
+        "status": "confirmed",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    transaction.update(event_ref, {"tickets_left": event["tickets_left"] - quantity})
+    transaction.set(booking_ref, booking)
+    return booking, event
+
+
+def cancel_tickets(transaction, booking_ref, user_id: str):
+    snapshot = booking_ref.get(transaction=transaction)
+    if not snapshot.exists:
         raise HTTPException(status_code=404, detail="Booking not found")
-    return booking
+    booking = snapshot.to_dict()
+    if booking["user_id"] != user_id:
+        raise HTTPException(status_code=403, detail="Not allowed to cancel this booking")
+    if booking["status"] == "cancelled":
+        raise HTTPException(status_code=400, detail="Booking is already cancelled")
+
+    event_ref = db.collection("events").document(booking["event_id"])
+    event_snapshot = event_ref.get(transaction=transaction)
+
+    transaction.update(booking_ref, {"status": "cancelled"})
+    if event_snapshot.exists:
+        tickets_left = event_snapshot.to_dict()["tickets_left"] + booking["quantity"]
+        transaction.update(event_ref, {"tickets_left": tickets_left})
+    return {**booking, "status": "cancelled"}
 
 
 @router.post(
@@ -44,36 +113,18 @@ def get_booking_or_404(db: Session, booking_id: int) -> Booking:
 )
 def create_booking(
     payload: BookingCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
-    event = db.get(Event, payload.event_id)
-    if event is None:
-        raise HTTPException(status_code=404, detail="Event not found")
-    if has_started(event.date):
-        raise HTTPException(status_code=400, detail="This event has already taken place")
-
-    # Single conditional UPDATE so concurrent bookings can never oversell
-    result = db.execute(
-        update(Event)
-        .where(Event.id == event.id, Event.tickets_left >= payload.quantity)
-        .values(tickets_left=Event.tickets_left - payload.quantity)
+    event_ref = db.collection("events").document(payload.event_id)
+    booking_ref = db.collection("bookings").document()
+    booking, event = run_in_transaction(
+        book_tickets, event_ref, booking_ref, current_user["id"], payload.quantity
     )
-    if result.rowcount == 0:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Not enough tickets left")
-
-    booking = Booking(
-        user_id=current_user.id,
-        event_id=event.id,
-        quantity=payload.quantity,
-        total_price=event.price * payload.quantity,
-        status="confirmed",
-    )
-    db.add(booking)
-    db.commit()
-    db.refresh(booking)
-    return booking
+    return {
+        "id": booking_ref.id,
+        **booking,
+        "event": event_summary(event_ref.id, event),
+    }
 
 
 @router.get(
@@ -85,20 +136,12 @@ def create_booking(
         "event's title, venue and date. In mock mode, returns sample bookings."
     ),
 )
-def list_my_bookings(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+def list_my_bookings(current_user: dict = Depends(get_current_user)):
     if settings.MOCK_MODE:
-        return [{**b, "user_id": current_user.id} for b in MOCK_BOOKINGS]
+        return [{**b, "user_id": current_user["id"]} for b in MOCK_BOOKINGS]
 
-    query = (
-        select(Booking)
-        .where(Booking.user_id == current_user.id)
-        .options(selectinload(Booking.event))
-        .order_by(*NEWEST_FIRST)
-    )
-    return db.scalars(query).all()
+    query = db.collection("bookings").where("user_id", "==", current_user["id"])
+    return with_events(newest_first(stream_bookings(query)))
 
 
 @router.get(
@@ -111,14 +154,13 @@ def list_my_bookings(
     ),
 )
 def list_all_bookings(
-    event_id: int | None = None,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    event_id: str | None = None,
+    admin: dict = Depends(require_admin),
 ):
-    query = select(Booking).options(selectinload(Booking.event))
+    query = db.collection("bookings")
     if event_id is not None:
-        query = query.where(Booking.event_id == event_id)
-    return db.scalars(query.order_by(*NEWEST_FIRST)).all()
+        query = query.where("event_id", "==", event_id)
+    return with_events(newest_first(stream_bookings(query)))
 
 
 @router.get(
@@ -132,14 +174,16 @@ def list_all_bookings(
     ),
 )
 def get_booking(
-    booking_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    booking_id: str,
+    current_user: dict = Depends(get_current_user),
 ):
-    booking = get_booking_or_404(db, booking_id)
-    if booking.user_id != current_user.id and current_user.role != "admin":
+    doc = db.collection("bookings").document(booking_id).get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    booking = {"id": doc.id, **doc.to_dict()}
+    if booking["user_id"] != current_user["id"] and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Not allowed to view this booking")
-    return booking
+    return with_events([booking])[0]
 
 
 @router.post(
@@ -153,29 +197,9 @@ def get_booking(
     ),
 )
 def cancel_booking(
-    booking_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    booking_id: str,
+    current_user: dict = Depends(get_current_user),
 ):
-    booking = get_booking_or_404(db, booking_id)
-    if booking.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Not allowed to cancel this booking")
-
-    # Conditional UPDATE so a double cancel can never return tickets twice
-    result = db.execute(
-        update(Booking)
-        .where(Booking.id == booking.id, Booking.status == "confirmed")
-        .values(status="cancelled")
-    )
-    if result.rowcount == 0:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Booking is already cancelled")
-
-    db.execute(
-        update(Event)
-        .where(Event.id == booking.event_id)
-        .values(tickets_left=Event.tickets_left + booking.quantity)
-    )
-    db.commit()
-    db.refresh(booking)
-    return booking
+    booking_ref = db.collection("bookings").document(booking_id)
+    booking = run_in_transaction(cancel_tickets, booking_ref, current_user["id"])
+    return with_events([{"id": booking_id, **booking}])[0]

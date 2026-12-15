@@ -45,7 +45,7 @@ class EventUpdate(BaseModel):
 class EventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: str | int
+    id: str
     title: str
     description: str
     venue: str
@@ -55,5 +55,5 @@ class EventRead(BaseModel):
     total_tickets: int
     tickets_left: int
     image_url: str | None = None
-    created_by: str | int
-    created_at: datetime | None = None 
+    created_by: str
+    created_at: datetime | None = None

@@ -36,7 +36,7 @@ tests/
 
 ## Database design (ERD)
 
-The schema is defined in `app/models` and described in [`docs/erd.dbml`](docs/erd.dbml), which you can paste into [dbdiagram.io](https://dbdiagram.io) to view.
+Data is stored in three Firestore collections, described in [`docs/erd.dbml`](docs/erd.dbml), which you can paste into [dbdiagram.io](https://dbdiagram.io) to view. All IDs are Firestore document IDs (strings).
 
 ERD: <https://dbdiagram.io/d/6b219a08772b8213812a92e5>
 

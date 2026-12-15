@@ -1,48 +1,43 @@
 import os
 from pathlib import Path
-import firebase_admin
-from firebase_admin import credentials, firestore, auth
-from dotenv import load_dotenv
 
-# 1. Load environment variables from backend/.env if present
+import firebase_admin
+from dotenv import load_dotenv
+from firebase_admin import auth, credentials, firestore
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import firestore as google_firestore
+
 load_dotenv()
 
-# 2. Resolve the path to serviceAccountKey.json reliably (works from any working directory)
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_PATH = BASE_DIR / "serviceAccountKey.json"
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "tiketihub-7922d")
+CRED_PATH = os.getenv("FIREBASE_CREDENTIALS_PATH", str(DEFAULT_KEY_PATH))
 
 
 def init_firebase() -> None:
-    """
-    Initializes the Firebase Admin SDK once per process.
-    Uses serviceAccountKey.json when available, and falls back cleanly
-    so automated tests (pytest) never crash on missing local key files.
-    """
     if firebase_admin._apps:
         return
-
-    cred_path = os.getenv("FIREBASE_CREDENTIALS", str(DEFAULT_KEY_PATH))
-
-    if os.path.exists(cred_path):
-        cred = credentials.Certificate(cred_path)
-        firebase_admin.initialize_app(cred, {"projectId": PROJECT_ID})
+    if os.path.exists(CRED_PATH):
+        firebase_admin.initialize_app(
+            credentials.Certificate(CRED_PATH), {"projectId": PROJECT_ID}
+        )
     else:
-        # Fallback for CI/CD or pytest environments using mocks/emulators
         firebase_admin.initialize_app(options={"projectId": PROJECT_ID})
 
 
-# Initialize immediately on import and expose a shared Firestore client
+def create_db():
+    if os.path.exists(CRED_PATH):
+        return firestore.client()
+    # No key file (tests and CI): a client that never logs in, tests swap in fake_db
+    return google_firestore.Client(project=PROJECT_ID, credentials=AnonymousCredentials())
+
+
 init_firebase()
-db = firestore.client()
+db = create_db()
 
 
 def verify_firebase_token(id_token: str) -> dict:
-    """
-    Verifies a Firebase ID token sent from the React frontend
-    (via Authorization: Bearer <token>) and fetches the user's
-    role ('user' or 'admin') from the Firestore 'users' collection.
-    """
     decoded_token = auth.verify_id_token(id_token)
     uid = decoded_token["uid"]
 
@@ -58,10 +53,6 @@ def verify_firebase_token(id_token: str) -> dict:
 
 
 def is_admin_user(uid: str) -> bool:
-    """
-    Helper to check whether a given Firebase UID has admin privileges
-    in the Firestore 'users' collection.
-    """
     user_snapshot = db.collection("users").document(uid).get()
     if not user_snapshot.exists:
         return False

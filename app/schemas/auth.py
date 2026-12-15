@@ -11,7 +11,7 @@ class RegisterRequest(BaseModel):
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: str | int
+    id: str
     name: str
     email: str
     auth_provider: str
