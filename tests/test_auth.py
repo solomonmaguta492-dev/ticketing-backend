@@ -1,22 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.auth import hash_password, require_admin
-from app.database import Base, get_db
 from app.main import app
-from app.models.booking import Booking
-from app.models.event import Event
-from app.models.user import User
-
-engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 EVENT = {
     "title": "Nairobi Jazz Night",
@@ -30,24 +16,12 @@ EVENT = {
 }
 
 
-def override_get_db():
-    db = TestingSession()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 @pytest.fixture()
-def client():
-    # Each test gets a fresh database and the real admin check
+def client(fake_db):
     saved = dict(app.dependency_overrides)
-    app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides.pop(require_admin, None)
-    Base.metadata.create_all(bind=engine)
     with TestClient(app) as test_client:
         yield test_client
-    Base.metadata.drop_all(bind=engine)
     app.dependency_overrides.clear()
     app.dependency_overrides.update(saved)
 
@@ -67,19 +41,16 @@ def auth_header(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def make_admin(email="admin@example.com", password="admin123"):
-    db = TestingSession()
-    db.add(
-        User(
-            name="Admin",
-            email=email,
-            password_hash=hash_password(password),
-            auth_provider="email",
-            role="admin",
-        )
+def make_admin(fake_db, email="admin@example.com", password="admin123"):
+    fake_db.collection("users").add(
+        {
+            "name": "Admin",
+            "email": email,
+            "password_hash": hash_password(password),
+            "auth_provider": "email",
+            "role": "admin",
+        }
     )
-    db.commit()
-    db.close()
 
 
 def test_register_creates_user(client):
@@ -137,8 +108,8 @@ def test_normal_user_cannot_create_event(client):
     assert res.status_code == 403
 
 
-def test_admin_can_create_event(client):
-    make_admin()
+def test_admin_can_create_event(client, fake_db):
+    make_admin(fake_db)
     token = login(client, "admin@example.com", "admin123").json()["access_token"]
     res = client.post("/events", json=EVENT, headers=auth_header(token))
     assert res.status_code == 201

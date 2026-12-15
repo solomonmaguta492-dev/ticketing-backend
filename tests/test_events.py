@@ -1,65 +1,31 @@
 from decimal import Decimal
 
 import pytest
-from fastapi import Depends
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.auth import require_admin
 from app.config import settings
-from app.database import Base, get_db
 from app.main import app
 from app.mocks.events import MOCK_EVENTS
-from app.models import Booking, Event, User
-
-# In-memory SQLite, kept separate from tiketihub.db
-engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 ADMIN_EMAIL = "admin@test.com"
 
 
-def fake_admin(db: Session = Depends(get_db)) -> User:
-    # A real admin row in the test database stands in for a logged-in admin
-    admin = db.query(User).filter(User.email == ADMIN_EMAIL).first()
-    if admin is None:
-        admin = User(
-            name="Test Admin",
-            email=ADMIN_EMAIL,
-            auth_provider="email",
-            role="admin",
-        )
-        db.add(admin)
-        db.commit()
-        db.refresh(admin)
-    return admin
-
-
 @pytest.fixture
-def db_session():
-    Base.metadata.create_all(bind=engine)
-    session = TestingSessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
-        Base.metadata.drop_all(bind=engine)
-
-
-@pytest.fixture
-def client(db_session, monkeypatch):
+def client(fake_db, monkeypatch):
     monkeypatch.setattr(settings, "MOCK_MODE", False)
 
-    def override_get_db():
-        yield db_session
+    def fake_admin():
+        docs = list(fake_db.collection("users").where("email", "==", ADMIN_EMAIL).limit(1).stream())
+        if not docs:
+            _, ref = fake_db.collection("users").add(
+                {"name": "Test Admin", "email": ADMIN_EMAIL, "auth_provider": "email", "role": "admin"}
+            )
+            doc = ref.get()
+        else:
+            doc = docs[0]
+        return {"id": doc.id, **doc.to_dict()}
 
-    app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[require_admin] = fake_admin
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -93,7 +59,7 @@ def test_list_events_empty(client):
     assert response.json() == []
 
 
-def test_create_event_sets_tickets_left_and_admin_creator(client, db_session):
+def test_create_event_sets_tickets_left_and_admin_creator(client, fake_db):
     data = create_event(client)
 
     assert data["title"] == "Jazz Night"
@@ -101,21 +67,22 @@ def test_create_event_sets_tickets_left_and_admin_creator(client, db_session):
     assert data["tickets_left"] == 100
     assert Decimal(data["price"]) == Decimal("1500.00")
 
-    admin = db_session.get(User, data["created_by"])
-    assert admin is not None
-    assert admin.role == "admin"
+    admin = fake_db.collection("users").document(data["created_by"]).get()
+    assert admin.exists
+    assert admin.to_dict()["role"] == "admin"
 
 
-def test_create_event_creator_is_logged_in_admin(client, db_session):
-    user = User(name="Jane", email="jane@example.com", auth_provider="email")
-    db_session.add(user)
-    db_session.commit()
-
+def test_create_event_creator_is_logged_in_admin(client, fake_db):
+    _, user_ref = fake_db.collection("users").add(
+        {"name": "Jane", "email": "jane@wxample.com", "auth_provider": "email", "role": "user"}
+    )
     data = create_event(client)
 
-    admin = db_session.query(User).filter(User.email == ADMIN_EMAIL).first()
+    admins = list(fake_db.collection("users").where("email", "==", ADMIN_EMAIL).limit(1).stream())
+    assert len(admins) == 1
+    admin = admins[0]
     assert data["created_by"] == admin.id
-    assert data["created_by"] != user.id
+    assert data["created_by"] != user_ref.id
 
 
 def test_create_event_invalid_payload(client):
@@ -184,11 +151,9 @@ def test_update_event(client):
     assert data["venue"] == created["venue"]
 
 
-def test_update_total_tickets_keeps_sold_count(client, db_session):
+def test_update_total_tickets_keeps_sold_count(client, fake_db):
     created = create_event(client, total_tickets=100)
-    event = db_session.get(Event, created["id"])
-    event.tickets_left = 70
-    db_session.commit()
+    fake_db.collection("events").document(created["id"]).update({"tickets_left": 70})
 
     response = client.put(f"/events/{created['id']}", json={"total_tickets": 150})
 
@@ -196,16 +161,13 @@ def test_update_total_tickets_keeps_sold_count(client, db_session):
     assert response.json()["tickets_left"] == 120
 
 
-def test_update_total_tickets_below_sold_rejected(client, db_session):
+def test_update_total_tickets_below_sold_rejected(client, fake_db):
     created = create_event(client, total_tickets=100)
-    event = db_session.get(Event, created["id"])
-    event.tickets_left = 40
-    db_session.commit()
+    fake_db.collection("events").document(created["id"]).update({"tickets_left": 40})
 
     response = client.put(f"/events/{created['id']}", json={"total_tickets": 50})
 
     assert response.status_code == 400
-
 
 def test_update_event_rejects_null_required_field(client):
     created = create_event(client)
@@ -230,17 +192,16 @@ def test_delete_event(client):
     assert client.get(f"/events/{created['id']}").status_code == 404
 
 
-def test_delete_event_with_bookings_rejected(client, db_session):
+def test_delete_event_with_bookings_rejected(client, fake_db):
     created = create_event(client)
-    db_session.add(
-        Booking(
-            user_id=created["created_by"],
-            event_id=created["id"],
-            quantity=2,
-            total_price=Decimal("3000.00"),
-        )
+    fake_db.collection("bookings").add(
+        {
+            "user_id": created["created_by"],
+            "event_id": created["id"],
+            "quantity": 2,
+            "total_price": "3000.00",
+        }
     )
-    db_session.commit()
 
     response = client.delete(f"/events/{created['id']}")
 
