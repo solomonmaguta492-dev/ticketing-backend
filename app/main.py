@@ -8,6 +8,7 @@ from app.database import Base, engine
 from app.models import Booking, Event, User
 from app.routers import events
 from app.routers import auth
+from app.routers import bookings
 
 __all__ = ["app", "Booking", "Event", "User"]
 
@@ -30,6 +31,7 @@ app.add_middleware(
 
 app.include_router(events.router, prefix="/events", tags=["Events"])
 app.include_router(auth.router)
+app.include_router(bookings.router, prefix="/bookings", tags=["Bookings"])
 
 
 @app.get("/health")

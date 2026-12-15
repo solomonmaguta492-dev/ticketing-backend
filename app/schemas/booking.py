@@ -7,7 +7,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class BookingCreate(BaseModel):
     event_id: int
-    quantity: int = Field(gt=0)
+    quantity: int = Field(ge=1, le=10)
+
+
+class BookingEvent(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    venue: str
+    date: datetime
 
 
 class BookingRead(BaseModel):
@@ -20,3 +29,4 @@ class BookingRead(BaseModel):
     total_price: Decimal
     status: Literal["confirmed", "cancelled"]
     created_at: datetime
+    event: BookingEvent
