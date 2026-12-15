@@ -2,10 +2,7 @@ import sys
 
 from app.auth import hash_password
 from app.config import settings
-from app.database import Base, SessionLocal, engine
-from app.models.booking import Booking
-from app.models.event import Event
-from app.models.user import User
+from app.firebase_config import db
 
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_BYTES = 72
@@ -23,31 +20,27 @@ def seed_admin() -> None:
         print("ADMIN_PASSWORD must be at most 72 bytes.")
         sys.exit(1)
 
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        user = db.query(User).filter(User.email == email).first()
-        if user:
-            if user.role == "admin":
-                print(f"{email} is already an admin. Password unchanged.")
-            else:
-                # An existing account is promoted rather than duplicated
-                user.role = "admin"
-                print(f"{email} promoted to admin. Password unchanged.")
+    docs = list(db.collection("users").where("email", "==", email).limit(1).stream())
+    if docs:
+        user_doc = docs[0]
+        user = user_doc.to_dict()
+        if user.get("role") == "admin":
+            print(f"{email} is already an admin. Password unchanged.")
         else:
-            db.add(
-                User(
-                    name="Admin",
-                    email=email,
-                    password_hash=hash_password(password),
-                    auth_provider="email",
-                    role="admin",
-                )
-            )
-            print(f"Admin {email} created.")
-        db.commit()
-    finally:
-        db.close()
+            # An existing account is promoted rather than duplicated
+            db.collection("users").document(user_doc.id).update({"role": "admin"})
+            print(f"{email} promoted to admin. Password unchanged.")
+    else:
+        db.collection("users").add(
+            {
+                "name": "Admin",
+                "email": email,
+                "password_hash": hash_password(password),
+                "auth_provider": "email",
+                "role": "admin",
+            }
+        )
+        print(f"Admin {email} created.")
 
 
 if __name__ == "__main__":
