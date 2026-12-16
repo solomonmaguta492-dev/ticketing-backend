@@ -3,8 +3,22 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Sample values shown in the example boxes on /docs
+EVENT_EXAMPLE = {
+    "title": "Nairobi Jazz Night",
+    "description": "An evening of live jazz with local and regional bands.",
+    "venue": "Alliance Française, Nairobi",
+    "category": "Music",
+    "date": "2027-03-15T19:00:00",
+    "price": "1500.00",
+    "total_tickets": 100,
+    "image_url": "https://example.com/jazz-night.jpg",
+}
+
 
 class EventCreate(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [EVENT_EXAMPLE]})
+
     title: str = Field(min_length=1, max_length=200)
     description: str
     venue: str = Field(min_length=1, max_length=200)
@@ -16,6 +30,10 @@ class EventCreate(BaseModel):
 
 
 class EventUpdate(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"price": "2000.00", "total_tickets": 150}]}
+    )
+
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     venue: str | None = Field(default=None, min_length=1, max_length=200)
@@ -43,7 +61,20 @@ class EventUpdate(BaseModel):
 
 
 class EventRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "aB3x9KqL2mNpR7tV",
+                    **EVENT_EXAMPLE,
+                    "tickets_left": 58,
+                    "created_by": "Xy7Pq2Lm9Rt4Vw1Z",
+                    "created_at": "2026-12-14T10:00:00",
+                }
+            ]
+        },
+    )
 
     id: str
     title: str

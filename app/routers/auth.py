@@ -13,7 +13,15 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
     response_model=UserOut,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user",
-    description="Creates an account with name, email and password. Returns 400 if the email is already registered.",
+    description=(
+        "Creates an account with name, email and password. The email is saved "
+        "in lower case and the password is stored as a bcrypt hash, never as "
+        "plain text. New users get the `user` role."
+    ),
+    responses={
+        400: {"description": "Email is already registered"},
+        422: {"description": "A field is missing or the email is not valid"},
+    },
 )
 def register(data: RegisterRequest):
     email = data.email.strip().lower()
@@ -38,7 +46,12 @@ def register(data: RegisterRequest):
     "/login",
     response_model=Token,
     summary="Log in and get a token",
-    description="Send the email as username plus the password. Returns a bearer token valid for 60 minutes. Works with the Authorize button on this page.",
+    description=(
+        "Send the email as `username` plus the `password`, as form data. "
+        "Returns a bearer token valid for 60 minutes. The Authorize button "
+        "at the top of this page uses this route."
+    ),
+    responses={401: {"description": "Incorrect email or password"}},
 )
 def login(form: OAuth2PasswordRequestForm = Depends()):
     email = form.username.strip().lower()
@@ -59,7 +72,8 @@ def login(form: OAuth2PasswordRequestForm = Depends()):
     "/me",
     response_model=UserOut,
     summary="Get the logged-in user",
-    description="Returns the user that owns the bearer token. Returns 401 without a valid token.",
+    description="Returns the user that owns the bearer token: id, name, email, sign-in type and role.",
+    responses={401: {"description": "Missing, invalid or expired token"}},
 )
 def me(current_user=Depends(get_current_user)):
     return current_user
