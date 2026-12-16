@@ -1,0 +1,66 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [development, main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+
+    # Dummy values only, since .env is not in the repo
+    env:
+      SECRET_KEY: ci-dummy-secret-key-not-for-production
+      MOCK_MODE: "false"
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: ci-dummy-password
+      FIREBASE_PROJECT_ID: tiketihub-ci
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Throwaway service account so Firebase can start without a real key
+      - name: Create dummy Firebase credentials
+        run: |
+          openssl genrsa -out "$RUNNER_TEMP/firebase-key.pem" 2048
+          python - <<'EOF'
+          import json
+          import os
+
+          tmp = os.environ["RUNNER_TEMP"]
+          with open(os.path.join(tmp, "firebase-key.pem")) as f:
+              private_key = f.read()
+
+          info = {
+              "type": "service_account",
+              "project_id": "tiketihub-ci",
+              "private_key_id": "ci-dummy",
+              "private_key": private_key,
+              "client_email": "ci@tiketihub-ci.iam.gserviceaccount.com",
+              "client_id": "0",
+              "token_uri": "https://oauth2.googleapis.com/token",
+          }
+          with open(os.path.join(tmp, "firebase-ci.json"), "w") as f:
+              json.dump(info, f)
+          EOF
+
+      - name: Run tests
+        env:
+          FIREBASE_CREDENTIALS: ${{ runner.temp }}/firebase-ci.json
+        run: pytest
