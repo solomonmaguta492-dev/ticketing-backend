@@ -5,6 +5,7 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+
 from app.config import settings
 from app.firebase_config import db
 
@@ -25,10 +26,11 @@ def verify_password(password: str, password_hash: Optional[str]) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
 
 
-def create_access_token(user_id: str | int) -> str:
+def create_access_token(user_id: str) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     payload = {"sub": str(user_id), "exp": expire}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
+
 
 def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     credentials_error = HTTPException(
@@ -38,10 +40,11 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     )
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id:
-            raise credentials_error
     except jwt.PyJWTError:
+        raise credentials_error
+
+    user_id = payload.get("sub")
+    if not user_id:
         raise credentials_error
 
     doc = db.collection("users").document(str(user_id)).get()
