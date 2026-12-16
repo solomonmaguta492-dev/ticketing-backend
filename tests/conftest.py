@@ -17,7 +17,7 @@ class FakeDocRef:
         self._store = store
         self.id = doc_id
 
-    def get(self):
+    def get(self, transaction=None):
         return FakeDocSnapshot(self.id, self._store.get(self.id))
 
     def set(self, data: dict):
@@ -65,6 +65,26 @@ class FakeCollection(FakeQuery):
         return None, FakeDocRef(self._store, doc_id)
 
 
+class FakeTransaction:
+    # Writes are held until commit, like a real Firestore transaction
+    def __init__(self):
+        self._writes = []
+
+    def get(self, doc_ref):
+        return doc_ref.get(transaction=self)
+
+    def update(self, doc_ref, data: dict):
+        self._writes.append(lambda: doc_ref.update(data))
+
+    def set(self, doc_ref, data: dict):
+        self._writes.append(lambda: doc_ref.set(data))
+
+    def commit(self):
+        for write in self._writes:
+            write()
+        self._writes.clear()
+
+
 class FakeFirestore:
     def __init__(self):
         self._collections: dict[str, dict] = {}
@@ -74,12 +94,27 @@ class FakeFirestore:
             self._collections[name] = {}
         return FakeCollection(self._collections[name])
 
+    def transaction(self):
+        return FakeTransaction()
+
 
 @pytest.fixture()
 def fake_db(monkeypatch):
     db = FakeFirestore()
+
+    def fake_run_in_transaction(func, *args):
+        # Same logic as the real helper, minus firestore.transactional
+        transaction = db.transaction()
+        result = func(transaction, *args)
+        transaction.commit()
+        return result
+
     monkeypatch.setattr("app.firebase_config.db", db)
     monkeypatch.setattr("app.auth.db", db)
     monkeypatch.setattr("app.routers.auth.db", db)
     monkeypatch.setattr("app.routers.events.db", db)
+    monkeypatch.setattr("app.routers.bookings.db", db)
+    monkeypatch.setattr(
+        "app.routers.bookings.run_in_transaction", fake_run_in_transaction
+    )
     return db
