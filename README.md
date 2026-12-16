@@ -13,15 +13,38 @@ FastAPI backend for TiketiHub, an event booking and ticketing app.
 
 ```
 app/
-  main.py        FastAPI app, CORS, /health, creates tables on startup
-  config.py      Settings loaded from .env
-  database.py    Engine, SessionLocal, Base, get_db dependency
-  models/        User, Event, Booking
-  schemas/       Pydantic Create and Read schemas
-  routers/       API routers (none yet)
+  main.py          FastAPI app, CORS, /health, routers, creates tables on startup
+  config.py        Settings loaded from .env
+  database.py      Engine, SessionLocal, Base, get_db dependency
+  auth.py          Password hashing, JWT tokens, get_current_user, require_admin
+  seed_admin.py    Creates or promotes the admin from ADMIN_EMAIL / ADMIN_PASSWORD
+  models/          User, Event, Booking
+  schemas/         Pydantic request and response schemas
+  routers/
+    auth.py        /auth: register, login, me
+    events.py      /events: list, get, create, update, delete
+    bookings.py    /bookings: book, my bookings, get, cancel, admin list
+  mocks/           Sample events and bookings served when MOCK_MODE is true
+docs/
+  erd.dbml         Database schema for dbdiagram.io
 tests/
   test_health.py
+  test_auth.py
+  test_events.py
+  test_bookings.py
 ```
+
+## Database design (ERD)
+
+The schema is defined in `app/models` and described in [`docs/erd.dbml`](docs/erd.dbml), which you can paste into [dbdiagram.io](https://dbdiagram.io) to view.
+
+ERD: <https://dbdiagram.io/d/6b219a08772b8213812a92e5>
+
+- **users**: people who use the app. Email is unique. `auth_provider` is `email` or `google`, and Google users have no `password_hash`. `role` is `user` or `admin`.
+- **events**: events that can be booked, with venue, category, date, price and ticket counts. `tickets_left` goes down as tickets are booked. `created_by` points to the admin who created the event.
+- **bookings**: a user's tickets for one event, with `quantity` and `total_price`. `status` is `confirmed` or `cancelled`, and cancelling returns the tickets to the event.
+
+Relationships: a user creates many events, a user has many bookings, and an event has many bookings.
 
 ## Setup
 
@@ -47,13 +70,23 @@ tests/
    cp .env.example .env
    ```
 
-   | Variable       | Default                      | Description                     |
-   | -------------- | ---------------------------- | ------------------------------- |
-   | `DATABASE_URL` | `sqlite:///./tiketihub.db`   | SQLAlchemy database URL         |
-   | `SECRET_KEY`   | `change-me`                  | Secret used for signing tokens  |
-   | `MOCK_MODE`    | `false`                      | Enable mock behaviour           |
+   | Variable         | Default                      | Description                                        |
+   | ---------------- | ---------------------------- | -------------------------------------------------- |
+   | `DATABASE_URL`   | `sqlite:///./tiketihub.db`   | SQLAlchemy database URL                            |
+   | `SECRET_KEY`     | `change-me`                  | Secret used for signing tokens                     |
+   | `MOCK_MODE`      | `false`                      | Serve sample events and bookings instead of the DB |
+   | `ADMIN_EMAIL`    | empty                        | Email of the admin account created by `seed_admin` |
+   | `ADMIN_PASSWORD` | empty                        | Password for that admin account                    |
 
-4. Run the dev server:
+4. Create the admin account. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`, then run:
+
+   ```bash
+   python -m app.seed_admin
+   ```
+
+   This creates the tables if needed and adds the admin. If a user with that email already exists, it is promoted to admin instead. Only admins can create, update and delete events.
+
+5. Run the dev server:
 
    ```bash
    uvicorn app.main:app --reload
@@ -62,7 +95,7 @@ tests/
    The API runs at http://localhost:8000, with interactive docs at http://localhost:8000/docs.
    Tables are created automatically on startup.
 
-5. Check it works:
+6. Check it works:
 
    ```bash
    curl http://localhost:8000/health
