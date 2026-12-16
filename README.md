@@ -1,113 +1,126 @@
-# TiketiHub Backend
+# TiketiHub API (backend)
 
-FastAPI backend for TiketiHub, an event booking and ticketing app.
+The API for TiketiHub, an event booking and ticketing platform for Nairobi. It handles events, bookings and user accounts, and stores everything in Firebase Firestore.
+
+The website that uses this API lives in [ticketing-app-frontend](https://github.com/solomonmaguta492-dev/ticketing-app-frontend).
+
+## Live links
+
+- API: https://ticketihub-backend.onrender.com
+- Interactive API docs: https://ticketihub-backend.onrender.com/docs
+- Website: https://ticketing-app-frontend-ron.vercel.app
+
+The API runs on Render's free plan, so the first request after a quiet spell can take about a minute while it wakes up.
 
 ## Tech stack
 
-- FastAPI
-- SQLAlchemy 2.0 (SQLite by default)
-- Pydantic v2 and pydantic-settings
-- pytest
+- FastAPI and Uvicorn
+- Firebase Firestore (users, events and bookings)
+- Firebase Admin SDK to check Google sign-ins
+- JWT tokens (PyJWT) and bcrypt password hashing
+- Pydantic v2
+- pytest with an in-memory fake Firestore
+- GitHub Actions for tests, Render for hosting
 
-## Project structure
+## Run it on your computer
 
-```
-app/
-  main.py          FastAPI app, CORS, /health, routers, creates tables on startup
-  config.py        Settings loaded from .env
-  database.py      Engine, SessionLocal, Base, get_db dependency
-  auth.py          Password hashing, JWT tokens, get_current_user, require_admin
-  seed_admin.py    Creates or promotes the admin from ADMIN_EMAIL / ADMIN_PASSWORD
-  models/          User, Event, Booking
-  schemas/         Pydantic request and response schemas
-  routers/
-    auth.py        /auth: register, login, me
-    events.py      /events: list, get, create, update, delete
-    bookings.py    /bookings: book, my bookings, get, cancel, admin list
-  mocks/           Sample events and bookings served when MOCK_MODE is true
-docs/
-  erd.dbml         Database schema for dbdiagram.io
-tests/
-  test_health.py
-  test_auth.py
-  test_events.py
-  test_bookings.py
+You need Python 3.12.
+
+```bash
+git clone https://github.com/solomonmaguta492-dev/ticketing-backend.git
+cd ticketing-backend
+python -m venv venv
+source venv/bin/activate        # Windows Git Bash: source venv/Scripts/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
-## Database design (ERD)
+Put the Firebase service account key in the project folder as `serviceAccountKey.json`. Ask the team lead for it privately. It is in `.gitignore` and must never be committed.
 
-Data is stored in three Firestore collections, described in [`docs/erd.dbml`](docs/erd.dbml), which you can paste into [dbdiagram.io](https://dbdiagram.io) to view. All IDs are Firestore document IDs (strings).
+Create the admin account, then start the server:
 
-ERD: <https://dbdiagram.io/d/6b219a08772b8213812a92e5>
+```bash
+python -m app.seed_admin
+uvicorn app.main:app --reload
+```
 
-- **users**: people who use the app. Email is unique. `auth_provider` is `email` or `google`, and Google users have no `password_hash`. `role` is `user` or `admin`.
-- **events**: events that can be booked, with venue, category, date, price and ticket counts. `tickets_left` goes down as tickets are booked. `created_by` points to the admin who created the event.
-- **bookings**: a user's tickets for one event, with `quantity` and `total_price`. `status` is `confirmed` or `cancelled`, and cancelling returns the tickets to the event.
+Then open http://127.0.0.1:8000/docs.
 
-Relationships: a user creates many events, a user has many bookings, and an event has many bookings.
+### Environment variables
 
-## Setup
+| Name | What it does |
+| --- | --- |
+| `SECRET_KEY` | Signs login tokens. Use a long random string: `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `MOCK_MODE` | `true` returns sample events without touching Firestore |
+| `FIREBASE_PROJECT_ID` | The Firebase project, `tiketihub-7922d` |
+| `FIREBASE_CREDENTIALS_PATH` | Path to the key file, `serviceAccountKey.json` locally |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | The admin account that `seed_admin` creates |
 
-1. Create and activate a virtual environment (Python 3.11+):
+Never commit your `.env` file or the key file.
 
-   ```bash
-   python -m venv venv
-   # Windows
-   venv\Scripts\activate
-   # macOS / Linux
-   source venv/bin/activate
-   ```
+## Endpoints
 
-2. Install dependencies:
+Full details, with a "Try it out" button for each one, are on the [live docs page](https://ticketihub-backend.onrender.com/docs).
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+| Method | Path | Who | What it does |
+| --- | --- | --- | --- |
+| GET | `/health` | Anyone | Checks the API is up |
+| POST | `/auth/register` | Anyone | Creates an account |
+| POST | `/auth/login` | Anyone | Logs in and returns a token |
+| POST | `/auth/google` | Anyone | Logs in with a Google sign-in token |
+| GET | `/auth/me` | Logged in | Returns the logged-in user |
+| GET | `/events` | Anyone | Lists events, soonest first. Filters: `category`, `search` |
+| GET | `/events/{id}` | Anyone | Gets one event |
+| POST | `/events` | Admin | Creates an event |
+| PUT | `/events/{id}` | Admin | Updates an event |
+| DELETE | `/events/{id}` | Admin | Deletes an event with no bookings |
+| POST | `/bookings` | Logged in | Books 1 to 10 tickets |
+| GET | `/bookings/me` | Logged in | Lists my bookings, newest first |
+| GET | `/bookings` | Admin | Lists all bookings, with an optional `event_id` filter |
+| GET | `/bookings/{id}` | Owner or admin | Gets one booking |
+| POST | `/bookings/{id}/cancel` | Owner | Cancels a booking and returns its tickets |
 
-3. Create your `.env` file from the example and set a real `SECRET_KEY`:
+Send the token as a header on protected routes: `Authorization: Bearer <token>`.
 
-   ```bash
-   cp .env.example .env
-   ```
+### Booking rules
 
-   | Variable         | Default                      | Description                                        |
-   | ---------------- | ---------------------------- | -------------------------------------------------- |
-   | `DATABASE_URL`   | `sqlite:///./tiketihub.db`   | SQLAlchemy database URL                            |
-   | `SECRET_KEY`     | `change-me`                  | Secret used for signing tokens                     |
-   | `MOCK_MODE`      | `false`                      | Serve sample events and bookings instead of the DB |
-   | `ADMIN_EMAIL`    | empty                        | Email of the admin account created by `seed_admin` |
-   | `ADMIN_PASSWORD` | empty                        | Password for that admin account                    |
+- 1 to 10 tickets per booking
+- No booking for events that have already started
+- Tickets are checked and taken in one Firestore transaction, so two people can never buy the same last ticket
+- Cancelling gives the tickets back, and a booking can only be cancelled once
 
-4. Create the admin account. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`, then run:
+## Data model
 
-   ```bash
-   python -m app.seed_admin
-   ```
+The ERD is in `docs/erd.dbml` and on dbdiagram.io:https://dbdiagram.io/d/6b219a08772b8213812a92e5
 
-   This creates the tables if needed and adds the admin. If a user with that email already exists, it is promoted to admin instead. Only admins can create, update and delete events.
+- **users**: name, email, password hash (empty for Google users), auth provider, role (`user` or `admin`)
+- **events**: title, description, venue, category, date, price, total tickets, tickets left, created by
+- **bookings**: user, event, quantity, total price, status (`confirmed` or `cancelled`), created at
 
-5. Run the dev server:
+All IDs are Firestore text IDs.
 
-   ```bash
-   uvicorn app.main:app --reload
-   ```
-
-   The API runs at http://localhost:8000, with interactive docs at http://localhost:8000/docs.
-   Tables are created automatically on startup.
-
-6. Check it works:
-
-   ```bash
-   curl http://localhost:8000/health
-   # {"status": "ok"}
-   ```
-
-## Running tests
+## Tests
 
 ```bash
 pytest
 ```
 
-## CORS
+There are 50 tests. They use a fake in-memory Firestore, so they need no key file and no internet. GitHub Actions runs them on every pull request.
 
-The frontend dev server at `http://localhost:5173` is allowed by default.
+## Deployment
+
+Render deploys the API from GitHub:
+
+- Build command: `pip install -r requirements.txt`
+- Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- The key file is a Render Secret File at `/etc/secrets/serviceAccountKey.json`
+- CORS allows `localhost:5173` and the Vercel site
+
+## Team
+
+| Name | Role |
+| --- | --- |
+| Solomon Maguta | Team lead, GitHub setup, FastAPI setup, events and bookings, ERD, CI and deployment |
+| Bhakita | Authentication, Firebase and Google sign-in, API docs |
+| Peter Mboya | Frontend core and live API check |
+| Korir | Frontend booking and admin pages, READMEs and slides |
