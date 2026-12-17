@@ -67,7 +67,6 @@ Full details, with a "Try it out" button for each one, are on the [live docs pag
 | GET | `/health` | Anyone | Checks the API is up |
 | POST | `/auth/register` | Anyone | Creates an account |
 | POST | `/auth/login` | Anyone | Logs in and returns a token |
-| POST | `/auth/google` | Anyone | Logs in with a Google sign-in token |
 | GET | `/auth/me` | Logged in | Returns the logged-in user |
 | GET | `/events` | Anyone | Lists events, soonest first. Filters: `category`, `search` |
 | GET | `/events/{id}` | Anyone | Gets one event |
