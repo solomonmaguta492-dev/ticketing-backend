@@ -8,7 +8,7 @@ The website that uses this API lives in [ticketing-app-frontend](https://github.
 
 - API: https://ticketihub-backend.onrender.com
 - Interactive API docs: https://ticketihub-backend.onrender.com/docs
-- Website: https://ticketing-app-frontend-ron.vercel.app
+- Website: https://ticketing-app-frontend-roan.vercel.app
 
 The API runs on Render's free plan, so the first request after a quiet spell can take about a minute while it wakes up.
 
