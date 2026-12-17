@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 
 from app.config import settings
-from app.firebase_config import db
+from app.firebase_config import db, verify_firebase_token
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
@@ -32,12 +32,34 @@ def create_access_token(user_id: str) -> str:
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
 
 
+def is_firebase_token(token: str) -> bool:
+    # Firebase tokens are signed with RS256, our own tokens with HS256
+    try:
+        return jwt.get_unverified_header(token).get("alg") == "RS256"
+    except jwt.PyJWTError:
+        return False
+
+
 def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     credentials_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired token",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+    if is_firebase_token(token):
+        try:
+            info = verify_firebase_token(token)
+        except Exception:
+            raise credentials_error
+        return {
+            "id": info["uid"],
+            "name": info.get("name") or info.get("email", ""),
+            "email": info.get("email", ""),
+            "auth_provider": "firebase",
+            "role": info.get("role", "user"),
+        }
+
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
     except jwt.PyJWTError:
