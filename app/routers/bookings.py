@@ -12,6 +12,12 @@ from app.schemas import BookingCreate, BookingRead
 
 router = APIRouter()
 
+# Error messages shown on the /docs page
+NOT_LOGGED_IN = {401: {"description": "Missing, invalid or expired token"}}
+NOT_ADMIN = {403: {"description": "Admin access required"}}
+NOT_YOURS = {403: {"description": "The booking belongs to someone else"}}
+NO_BOOKING = {404: {"description": "Booking not found"}}
+
 
 def run_in_transaction(func, *args):
     # Firestore retries func if another write touches the same documents
@@ -106,10 +112,16 @@ def cancel_tickets(transaction, booking_ref, user_id: str):
     summary="Book tickets",
     description=(
         "Books 1 to 10 tickets for an event as the logged-in user. "
-        "`total_price` is the event price times `quantity`. Returns 404 if "
-        "the event does not exist, 400 if it has already started or there "
-        "are not enough tickets left, and 422 for an invalid quantity."
+        "`total_price` is the event price times `quantity`. Tickets are checked "
+        "and taken in one Firestore transaction, so two people can never buy "
+        "the same last ticket."
     ),
+    responses={
+        **NOT_LOGGED_IN,
+        400: {"description": "The event has already started, or not enough tickets are left"},
+        404: {"description": "Event not found"},
+        422: {"description": "Quantity is not between 1 and 10"},
+    },
 )
 def create_booking(
     payload: BookingCreate,
@@ -135,6 +147,7 @@ def create_booking(
         "Returns the logged-in user's bookings, newest first, each with the "
         "event's title, venue and date. In mock mode, returns sample bookings."
     ),
+    responses={**NOT_LOGGED_IN},
 )
 def list_my_bookings(current_user: dict = Depends(get_current_user)):
     if settings.MOCK_MODE:
@@ -150,8 +163,9 @@ def list_my_bookings(current_user: dict = Depends(get_current_user)):
     summary="List all bookings (admin)",
     description=(
         "Admin only. Returns every booking, newest first. Pass `event_id` to "
-        "see the bookings for one event. Returns 403 for non-admin users."
+        "see the bookings for one event."
     ),
+    responses={**NOT_LOGGED_IN, **NOT_ADMIN},
 )
 def list_all_bookings(
     event_id: str | None = None,
@@ -168,10 +182,10 @@ def list_all_bookings(
     response_model=BookingRead,
     summary="Get a booking",
     description=(
-        "Returns one booking. Users can only view their own bookings and get "
-        "403 for anyone else's; admins can view any booking. Returns 404 if "
-        "the booking does not exist."
+        "Returns one booking with its event. Users can only view their own "
+        "bookings; admins can view any booking."
     ),
+    responses={**NOT_LOGGED_IN, **NOT_YOURS, **NO_BOOKING},
 )
 def get_booking(
     booking_id: str,
@@ -191,10 +205,15 @@ def get_booking(
     response_model=BookingRead,
     summary="Cancel a booking",
     description=(
-        "Cancels one of the logged-in user's bookings and returns its tickets "
-        "to the event. Returns 403 if the booking belongs to someone else, "
-        "400 if it is already cancelled, and 404 if it does not exist."
+        "Cancels one of the logged-in user's bookings and gives its tickets "
+        "back to the event. A booking can only be cancelled once."
     ),
+    responses={
+        **NOT_LOGGED_IN,
+        **NOT_YOURS,
+        **NO_BOOKING,
+        400: {"description": "The booking is already cancelled"},
+    },
 )
 def cancel_booking(
     booking_id: str,
