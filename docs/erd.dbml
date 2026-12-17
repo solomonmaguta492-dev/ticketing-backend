@@ -1,0 +1,44 @@
+// TiketiHub Firestore collections, matching what the API writes
+// Paste into https://dbdiagram.io to render
+
+Project TiketiHub {
+  database_type: 'Firestore'
+  Note: '''
+  Three Firestore collections. Each id is the auto-generated document ID (a string).
+  Firestore has no foreign keys: the links below are document IDs stored as strings,
+  checked by the API. Dates and prices are stored as strings (ISO 8601 and decimal).
+  '''
+}
+
+Table users {
+  id string [pk, note: 'Firestore document ID']
+  name string [not null]
+  email string [not null, unique, note: 'Lowercased. Uniqueness is checked by the API on register']
+  password_hash string [null, note: 'bcrypt hash. Null for Google sign-in users']
+  auth_provider string [not null, default: 'email', note: "'email' or 'google'"]
+  role string [not null, default: 'user', note: "'user' or 'admin'"]
+}
+
+Table events {
+  id string [pk, note: 'Firestore document ID']
+  title string [not null]
+  description string [not null]
+  venue string [not null]
+  category string [not null]
+  date string [not null, note: 'ISO 8601 date and time']
+  price string [not null, note: 'Decimal as a string, e.g. 1500.00']
+  total_tickets integer [not null]
+  tickets_left integer [not null, note: 'Starts equal to total_tickets. Changed only inside transactions when booking or cancelling']
+  image_url string [null]
+  created_by string [not null, ref: > users.id, note: 'Admin who created the event']
+}
+
+Table bookings {
+  id string [pk, note: 'Firestore document ID']
+  user_id string [not null, ref: > users.id]
+  event_id string [not null, ref: > events.id]
+  quantity integer [not null, note: '1 to 10']
+  total_price string [not null, note: 'events.price x quantity, decimal as a string']
+  status string [not null, default: 'confirmed', note: "'confirmed' or 'cancelled'"]
+  created_at string [not null, note: 'ISO 8601 UTC, set when the booking is made']
+}
