@@ -55,5 +55,5 @@ class EventRead(BaseModel):
     total_tickets: int
     tickets_left: int
     image_url: str | None = None
-    created_by: str
+    created_by: str | int
     created_at: datetime | None = None
